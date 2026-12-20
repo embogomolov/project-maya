@@ -8590,7 +8590,7 @@ struct Model::Impl {
                 if (flow_exl3_ok(l)) {
                     const Exl3FlatLayer& fl = exl3_flat.layers[(size_t) l.il];
                     if (store_flow && it.ram == nullptr && it.hsrc == nullptr && store_reads(l, it.e))
-                        it.sto = store->acquire(l.il, it.e);
+                        it.sto = store->acquire(l.il, it.e, false);
                     int nj = 0;
                     if (it.ram != nullptr) {
                         IoQueue::Job& j = jobs[nj++];
