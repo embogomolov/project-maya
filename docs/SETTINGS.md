@@ -1374,6 +1374,7 @@ The `DS4_STORE_*` settings go in a config's `"env"`, or as `MAYA_DS4_STORE_*` in
 | `DS4_STORE_PUT` | 1 | `0`: an expert leaving VRAM is not copied into the store (the lane reads it from the SSD when it needs it) |
 | `DS4_STORE_SPLIT` | 1 | `0`: a token waits for all its reads, then computes its experts at once |
 | `DS4_STORE_FLOW` | 1 | `0`: a prompt's chunks read every expert from the files, as without the store |
+| `DS4_FLOW_PIN_DMA` | 1 | `1` (EXL3 flat/striped store with `DS4_STORE_PIN=1`): DMA GPU-pinned RAM-store hits directly from their store slots during prompt streaming instead of copying through the staging buffer (`0` uses staging memcpy) |
 | `DS4_STORE_AHEAD` | 0 | `1`: the lookahead's guesses for the next layers are read into the store behind every demand read, a guess still queued once the token is past its layer dropped. Off: with the store the guesses are not read at all (never into the page cache) |
 | `DS4_STORE_MAX_GUESS_INFLIGHT` | 3 | cap on concurrent speculative guess read jobs when `DS4_STORE_AHEAD=1`; pauses guess dispatch while any demand read is in flight (`0` disables the cap) |
 | `DS4_STORE_AHEAD_MIN_ACC` | `0.60` when `DS4_STORE_AHEAD=1`, else `0` | minimum per-layer/rank online EWMA hit rate required to keep queuing cold-miss guesses after 16 samples (`0` disables the gate) |
