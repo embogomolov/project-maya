@@ -67,6 +67,39 @@ inline unsigned split(const Costs& k, int n, unsigned cold, int max_s, double* t
     return best;
 }
 
+/// WS4a: Contention- and parallel-NVMe-aware cold-layer overlap gate for verify/multi windows.
+/// When n_cold > max_cold, allows streaming s in [1..top] pinned warm experts ONLY when:
+///   1. Remaining warm CPU compute under DDR5 contention still hides parallel NVMe cold reads:
+///      t_warm_s = k.oc + c_solo * alpha_contend * (n_warm - s) >= t_disk_par
+///   2. Concurrent warm+PCIe + cold finishes strictly faster than solo s=0 (accounting for k.g * s).
+inline int overlap_stream_count(int n_u, int n_cold, int top, const Costs& k,
+                                double c_solo, double alpha_contend, int n_parts, int readers) {
+    const int n_warm = n_u - n_cold;
+    if (!k.ok() || n_cold <= 0 || n_warm < 2 || top <= 0) return 0;
+    const double cs = c_solo > 0.01 ? c_solo : k.c;
+    const double ac = std::max(1.0, std::min(2.5, alpha_contend));
+    const int par_rd = std::max(1, std::min(std::max(1, readers), std::max(1, n_parts)));
+    const double t_ssd = k.disk > 0.05 ? k.disk : 0.8;
+    const double t_disk_par = std::ceil((double) n_cold / (double) par_rd) * t_ssd;
+    const double t_warm_0 = k.oc + cs * (double) n_warm;
+    if (t_warm_0 < t_disk_par) return 0;   // Already disk-bound even without streaming.
+    const double t_no_s = k.oc + cs * (double) n_u;
+    int best_s = 0;
+    double best_t = t_no_s - 0.02;         // Require strict measurable net win (> 20 us).
+    const int slim = std::min(top, n_warm - 1);
+    for (int s = 1; s <= slim; ++s) {
+        const double t_warm_s = k.oc + cs * ac * (double) (n_warm - s);
+        if (t_warm_s < t_disk_par) continue;
+        const double tp = k.op + k.p * (double) s;
+        const double t_total = std::fmax(t_warm_s + cs * (double) n_cold, tp) + k.g * (double) s;
+        if (t_total < best_t - 1e-9) {
+            best_t = t_total;
+            best_s = s;
+        }
+    }
+    return best_s;
+}
+
 /// How many of n warm picks the split streams, for n = 0..8 ("0 0 1 1 2 2 3 3 4": the log's table)
 inline std::string table(const Costs& k, int max_s, int n_max = 8) {
     std::string s;
