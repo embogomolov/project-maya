@@ -342,10 +342,10 @@ public:
             for (const std::string& p : files_.paths) {
                 if (!p.empty() && std::find(uniq_p.begin(), uniq_p.end(), p) == uniq_p.end()) uniq_p.push_back(p);
             }
-            const int n_parts = std::max(1, (int) uniq_p.size());
+            n_parts_ = std::max(1, (int) uniq_p.size());
             const int n_rd = std::max(1, cfg_.readers);
             const int r_cap = std::max(1, n_rd > 1 ? n_rd / 2 : 1);
-            max_warm_inflight_ = std::min(n_parts, r_cap);
+            max_warm_inflight_ = std::min(n_parts_, r_cap);
             warm_idle_ns_ = (int64_t) std::max(0, cfg_.warm_idle_ms) * 1000000LL;
             last_active_ns_.store(0, std::memory_order_relaxed);
         }
@@ -489,6 +489,8 @@ public:
         return nalloc_ - f;
     }
     const Counts& counts() const { return counts_; }
+    int n_parts() const { return n_parts_; }
+    int readers() const { return std::max(1, cfg_.readers); }
     bool covers(int layer) const { return layer >= 0 && layer < (int) geo_.size() && geo_[(size_t) layer].n_exp > 0; }
     /// where expert e's matrix r lies in its slot: the region's start + its file offset's lead
     uint64_t lead(int layer, int e, int r) const {
@@ -1603,7 +1605,7 @@ private:
     std::deque<Job> demand_q_, guess_q_;
     std::deque<std::pair<int, int>> warm_q_;
     int demand_inflight_ = 0, guess_inflight_ = 0, warm_inflight_ = 0;
-    int warm_pause_depth_ = 0, max_warm_inflight_ = 1;
+    int warm_pause_depth_ = 0, max_warm_inflight_ = 1, n_parts_ = 1;
     int64_t warm_idle_ns_ = 25000000LL;
     std::atomic<int64_t> last_active_ns_{0};
     std::atomic<bool> warm_paused_{false};
