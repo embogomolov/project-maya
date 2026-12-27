@@ -278,6 +278,16 @@ static void test_ccd_run_flat_and_weighted_partition() {
     t1.join();
     t2.join();
     EXPECT(bad_sum.load() == 0);
+
+    // 6. Exl3Lane::alloc_counters safety when slots == 0 (must not return non-null 0-byte allocation).
+    Exl3Lane zlane;
+    zlane.alloc_counters(1);
+    EXPECT(zlane.cnt == nullptr);
+    zlane.slots = 16;
+    zlane.alloc_counters(0);
+    EXPECT(zlane.cnt == nullptr);
+    zlane.alloc_counters(1);
+    EXPECT(zlane.cnt != nullptr);
 }
 
 int main() {

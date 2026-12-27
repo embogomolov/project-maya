@@ -16269,11 +16269,14 @@ struct Model::Impl {
         store_reader_cpus.clear();
         ccd_mode = 0;
         ccd_svc_cpu = -1;
-        l3_domains = os::l3_core_groups();
+        l3_domains.clear();
+        const char* split_env = ds4_env("DS4_CPU_CCD_SPLIT");
+        const bool split_force = split_env != nullptr && std::strcmp(split_env, "1") == 0;
+        const bool split_auto = split_env != nullptr && std::strcmp(split_env, "auto") == 0;
+        if (NH == 1 && !pk.gguf && !pk.fitq && (split_force || split_auto)) {
+            l3_domains = os::l3_core_groups();
+        }
         if (NH == 1 && !pk.gguf && !pk.fitq && l3_domains.size() >= 2) {
-            const char* split_env = ds4_env("DS4_CPU_CCD_SPLIT");
-            const bool split_force = split_env != nullptr && std::strcmp(split_env, "1") == 0;
-            const bool split_auto = split_env != nullptr && std::strcmp(split_env, "auto") == 0;
             const auto& d0 = l3_domains[0];
             int max_eff0 = 0;
             for (const os::Core& co : d0.cores) max_eff0 = std::max(max_eff0, co.eff);
@@ -16301,64 +16304,68 @@ struct Model::Impl {
                     int rem_budget = (o.cpu_threads <= 0) ? 1024 : std::max(0, o.cpu_threads - p_threads);
                     if (aux_req >= 0) rem_budget = aux_req;
                     if (rem_budget <= 0) {
-                        std::fprintf(stderr,
-                                     "ds4: CPU multi-CCD: --cpu-threads %d fits inside primary L3 domain (%d cores); "
-                                     "staying single-domain (raise --cpu-threads or set DS4_CPU_AUX_THREADS)
-",
-                                     o.cpu_threads, p0);
-                    }
-                    // Build primary pool pinned strictly to L3 domain 0 (service thread on dom0_cpus[0]).
-                    ccd_svc_cpu = dom0_cpus[0];
-                    std::vector<int> p0_workers(dom0_cpus.begin() + 1, dom0_cpus.end());
-                    const int p0_nw = std::max(0, std::min((int) p0_workers.size(), p_threads - 1));
-                    // Build aux pools on remaining L3 domains (up to kMaxAuxDomains), filtering out lower-eff E-cores.
-                    std::vector<CcdAux> built;
-                    std::vector<int> r_cpus;
-                    for (size_t di = 1; di < l3_domains.size(); ++di) {
-                        std::vector<os::Core> pcores;
-                        for (const os::Core& co : l3_domains[di].cores)
-                            if (co.eff >= max_eff0 && !co.cpus.empty()) pcores.push_back(co);
-                        if (pcores.empty()) continue;
-                        const bool is_last = (di + 1 == l3_domains.size());
-                        const int n_phys = (int) pcores.size();
-                        const int io_res = is_last ? std::min(n_phys / 2, std::max(2, cfg_readers)) : 0;
-                        int want_w = std::max(0, n_phys - io_res);
-                        if (rem_budget < want_w) want_w = rem_budget;
-                        if (want_w > 0 && built.size() < kMaxAuxDomains) {
-                            std::vector<int> w_cpus;
-                            for (int i = 0; i < want_w; ++i) w_cpus.push_back(pcores[(size_t) i].cpus[0]);
-                            CcdAux ax;
-                            ax.workers = want_w;
-                            ax.pool = std::make_unique<Pool>(want_w, w_cpus, aux_spin);
-                            built.push_back(std::move(ax));
-                            rem_budget -= want_w;
+                        if (aux_req == 0) {
+                            std::fprintf(stderr,
+                                         "ds4: CPU multi-CCD: DS4_CPU_AUX_THREADS=0 leaves no auxiliary workers; "
+                                         "staying single-domain\n");
+                        } else {
+                            std::fprintf(stderr,
+                                         "ds4: CPU multi-CCD: --cpu-threads %d fits inside primary L3 domain (%d cores); "
+                                         "staying single-domain (raise --cpu-threads or set DS4_CPU_AUX_THREADS)\n",
+                                         o.cpu_threads, p0);
                         }
-                        if (is_last && io_res > 0) {
-                            // Assign reserved physical cores' primary logical CPUs as multi-core mask for ExpertStore
-                            // readers, keeping SMT siblings (or at least 1 core if no SMT) free for main/OS threads.
-                            const int start_i = std::max(0, n_phys - io_res);
-                            bool has_smt = false;
-                            for (int i = start_i; i < n_phys; ++i)
-                                if (pcores[(size_t) i].cpus.size() > 1) has_smt = true;
-                            const int end_i = has_smt ? n_phys : std::max(start_i + 1, n_phys - 1);
-                            for (int i = start_i; i < end_i; ++i) r_cpus.push_back(pcores[(size_t) i].cpus[0]);
-                        }
-                    }
-                    if (!built.empty()) {
-                        pools.clear();
-                        pools.push_back(std::make_unique<Pool>(p0_nw, p0_workers, lane_spin_us()));
-                        ccd_aux = std::move(built);
-                        store_reader_cpus = std::move(r_cpus);
-                        ccd_mode = mode_v;
-                        int aux_tot = 0;
-                        for (const CcdAux& ax : ccd_aux) aux_tot += ax.workers;
-                        std::fprintf(stderr,
-                                     "ds4: CPU multi-CCD: %zu L3 domains -> primary %dT (dom0 %.0f MB L3) + aux %dT "
-                                     "(mode=%d, aux_spin=%d us, io_mask=%zu CPUs)\n",
-                                     l3_domains.size(), pools[0]->size(), (double) d0.cache_bytes / 1048576.0, aux_tot,
-                                     ccd_mode, aux_spin, store_reader_cpus.size());
                     } else {
-                        ccd_svc_cpu = -1;
+                        // Build primary pool pinned strictly to L3 domain 0 (service thread on dom0_cpus[0]).
+                        std::vector<int> p0_workers(dom0_cpus.begin() + 1, dom0_cpus.end());
+                        const int p0_nw = std::max(0, std::min((int) p0_workers.size(), p_threads - 1));
+                        // Build aux pools on remaining L3 domains (up to kMaxAuxDomains), filtering out lower-eff E-cores.
+                        std::vector<CcdAux> built;
+                        std::vector<int> r_cpus;
+                        for (size_t di = 1; di < l3_domains.size(); ++di) {
+                            std::vector<os::Core> pcores;
+                            for (const os::Core& co : l3_domains[di].cores)
+                                if (co.eff >= max_eff0 && !co.cpus.empty()) pcores.push_back(co);
+                            if (pcores.empty()) continue;
+                            const bool is_last = (di + 1 == l3_domains.size());
+                            const int n_phys = (int) pcores.size();
+                            const int io_res = is_last ? std::min(n_phys / 2, std::max(2, cfg_readers)) : 0;
+                            int want_w = std::max(0, n_phys - io_res);
+                            if (rem_budget < want_w) want_w = rem_budget;
+                            if (want_w > 0 && built.size() < kMaxAuxDomains) {
+                                std::vector<int> w_cpus;
+                                for (int i = 0; i < want_w; ++i) w_cpus.push_back(pcores[(size_t) i].cpus[0]);
+                                CcdAux ax;
+                                ax.workers = want_w;
+                                ax.pool = std::make_unique<Pool>(want_w, w_cpus, aux_spin);
+                                built.push_back(std::move(ax));
+                                rem_budget -= want_w;
+                            }
+                            if (is_last && io_res > 0) {
+                                // Assign reserved physical cores' primary logical CPUs as multi-core mask for ExpertStore
+                                // readers, keeping SMT siblings (or at least 1 core if no SMT) free for main/OS threads.
+                                const int start_i = std::max(0, n_phys - io_res);
+                                bool has_smt = false;
+                                for (int i = start_i; i < n_phys; ++i)
+                                    if (pcores[(size_t) i].cpus.size() > 1) has_smt = true;
+                                const int end_i = has_smt ? n_phys : std::max(start_i + 1, n_phys - 1);
+                                for (int i = start_i; i < end_i; ++i) r_cpus.push_back(pcores[(size_t) i].cpus[0]);
+                            }
+                        }
+                        if (!built.empty()) {
+                            ccd_svc_cpu = dom0_cpus[0];
+                            pools.clear();
+                            pools.push_back(std::make_unique<Pool>(p0_nw, p0_workers, lane_spin_us()));
+                            ccd_aux = std::move(built);
+                            store_reader_cpus = std::move(r_cpus);
+                            ccd_mode = mode_v;
+                            int aux_tot = 0;
+                            for (const CcdAux& ax : ccd_aux) aux_tot += ax.workers;
+                            std::fprintf(stderr,
+                                         "ds4: CPU multi-CCD: %zu L3 domains -> primary %dT (dom0 %.0f MB L3) + aux %dT "
+                                         "(mode=%d, aux_spin=%d us, io_mask=%zu CPUs)\n",
+                                         l3_domains.size(), pools[0]->size(), (double) d0.cache_bytes / 1048576.0, aux_tot,
+                                         ccd_mode, aux_spin, store_reader_cpus.size());
+                        }
                     }
                 }
             }
@@ -19320,8 +19327,6 @@ struct Model::Impl {
                         ax.acc.size() < ms * 2 * GQ * (size_t) FF || ax.xhd.size() < ms * (size_t) FF ||
                         ax.xsd.size() < ms * FB || ax.accd.size() < ms * DQ * (size_t) E)
                         continue;
-                    if (!ax.lane.cnt) ax.lane.alloc_counters(1);
-                    if (!ax.lane.cnt) continue;
                     ax.lane.E = E;
                     ax.lane.FF = FF;
                     ax.lane.NH = 1;
@@ -19329,6 +19334,8 @@ struct Model::Impl {
                     ax.lane.ff_off[0] = 0;
                     ax.lane.ff_n[0] = FF;
                     ax.lane.slots = kSlots;
+                    if (!ax.lane.cnt) ax.lane.alloc_counters(1);
+                    if (!ax.lane.cnt) continue;
                     ax.lane.lim = g.lim;
                     ax.lane.xh = ax.xh.data();
                     ax.lane.xsb = ax.xsb.data();
@@ -24866,16 +24873,17 @@ struct Model::Impl {
             if (cudaDeviceGetAttribute(&integ, cudaDevAttrIntegrated, d.id) != cudaSuccess) cudaGetLastError();
             if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, d.id) != cudaSuccess) cudaGetLastError();
             D.integrated = integ != 0;
+            const bool store_on = store_request() != 0.0;
             const int max_pcie_blocks = [&] {
                 if (const char* v = ds4_env("DS4_PCIE_BLOCKS"); v != nullptr && v[0] != '\0')
                     return std::max(1, std::min(128, std::atoi(v)));
-                return (exl3_flat.active && o.ssd_cache_gb != 0.0) ? 32 : 128;
+                return (exl3_flat.active && store_on) ? 32 : 128;
             }();
             D.blocks = std::max(1, std::min(max_pcie_blocks, sms));   // 32 blocks saturate PCIe 5.0 under EXL3 store without filling all SMs
             // WS2b: pre-allocate disjoint double-buffered PreStage VRAM slots BEFORE place_experts()
             // Only allocate when zero-copy pinning is plausible (static pinned RAM or store_pin or explicit DS4_PRESTAGE>0).
             const bool zc_cand = prestage_cfg > 0 || !file_experts ||
-                                 (o.ssd_cache_gb != 0.0 && store_env("DS4_STORE_PIN", 0.0) != 0);
+                                 (store_on && store_env("DS4_STORE_PIN", 0.0) != 0);
             const int want_pk = prestage_cfg < 0 ? ((double) fr > 16e9 ? 2 : 1) : prestage_cfg;
             if (want_pk > 0 && ahead_mode > 0 && !graphs_env() && zc_cand && !D.integrated && (double) fr > 1.5e9) {
                 const int pk_n = std::min(want_pk, pcie::kMaxPreStage);

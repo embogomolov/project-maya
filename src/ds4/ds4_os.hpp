@@ -1301,7 +1301,6 @@ inline std::vector<L3Domain> l3_core_groups() {
         }
         out[idx].cores.push_back(c);
     }
-#endif
     out.erase(std::remove_if(out.begin(), out.end(), [](const L3Domain& d) { return d.cores.empty(); }), out.end());
     for (L3Domain& d : out)
         std::sort(d.cores.begin(), d.cores.end(), [](const Core& a, const Core& b) { return a.cpus[0] < b.cpus[0]; });
@@ -1310,6 +1309,7 @@ inline std::vector<L3Domain> l3_core_groups() {
         return a.cores[0].cpus[0] < b.cores[0].cpus[0];
     });
     return out;
+#endif
 }
 
 /// Windows' commit (RAM + page file, what every private allocation is charged to - on an integrated GPU the GPU's

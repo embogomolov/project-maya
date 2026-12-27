@@ -44,7 +44,10 @@ struct Exl3Lane {
     float* yd = nullptr;     // [slots][E]: the outputs
     int ff_off[4] = {}, ff_n[4] = {}, ff_stride = 0;   // whole 128-column bands on each node
     std::unique_ptr<std::atomic<int>[]> cnt;   // flow: [NH][slots] step 0, [slots] step 1, [NH][slots] step 2
-    void alloc_counters(int max_nh) { cnt.reset(new std::atomic<int>[(size_t) (2 * max_nh + 1) * (size_t) slots]); }
+    void alloc_counters(int max_nh) {
+        if (max_nh <= 0 || slots <= 0) { cnt.reset(); return; }
+        cnt.reset(new std::atomic<int>[(size_t) (2 * max_nh + 1) * (size_t) slots]);
+    }
     // DS4_CPU_SPLIT_COLS: the threads a node's batch runs on (its pool's, the caller's included on node 0's), from
     // which a small call's pieces are cut by columns too (exl3_split_runs); 0: every piece whole, as before
     int split_w = 0;
