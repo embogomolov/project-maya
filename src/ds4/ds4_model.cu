@@ -3187,10 +3187,12 @@ struct Model::Impl {
             if (w > tab[idx]) tab[idx] = w;
         }
     }
-    void warm_hint_experts(const std::vector<std::pair<int, int>>& list) {
-        if (!store) return;
+    static bool slot_experts_enabled() {
         const char* v = ds4_env("DS4_SLOT_EXPERTS");
-        if (v != nullptr && std::atoi(v) == 0) return;
+        return v != nullptr && v[0] != '\0' && std::atoi(v) != 0;
+    }
+    void warm_hint_experts(const std::vector<std::pair<int, int>>& list) {
+        if (!store || !slot_experts_enabled()) return;
         if (list.empty()) {
             if (sqs.size() <= 1) store->clear_warm();
         } else {
@@ -3247,7 +3249,8 @@ struct Model::Impl {
     // WS2b: RAM->VRAM async PCIe PreStage state & auto-governor
     int prestage_cfg = [] {
         const char* v = ds4_env("DS4_PRESTAGE");
-        if (v == nullptr || v[0] == '\0' || std::strcmp(v, "auto") == 0) return -1;
+        if (v == nullptr || v[0] == '\0') return 0;
+        if (std::strcmp(v, "auto") == 0) return -1;
         return std::max(0, std::min(pcie::kMaxPreStage, std::atoi(v)));
     }();
     bool prestage_on = false;
@@ -8566,12 +8569,15 @@ struct Model::Impl {
             ahead_fl.assign(L.size() * 1024, 0);
             ahead_rank.assign(L.size() * 1024, 0);
             ahead_for.assign(L.size(), 0);
-            {
+            if (slot_experts_enabled()) {
                 int mx_e = 0;
                 for (int il = 0; il < g.nl && (size_t) il < L.size(); ++il) mx_e = std::max(mx_e, L[(size_t) il].n_exp);
                 seq_exp_stride = mx_e;
                 const size_t nsq = std::max<size_t>(1, (size_t) std::max(1, o.seqs));
                 seq_exp_hits.assign(nsq, std::vector<uint16_t>((size_t) std::max(0, g.nl) * (size_t) seq_exp_stride, 0));
+            } else {
+                seq_exp_stride = 0;
+                seq_exp_hits.clear();
             }
             for (int h = 0; h < 3; ++h) {
                 ah_ewma_n_h[h].assign(L.size(), {});
@@ -11386,8 +11392,8 @@ struct Model::Impl {
             }
             if (it.stage >= 0) {
                 static const bool flow_pin_dma = [] {
-                    const char* v = std::getenv("DS4_FLOW_PIN_DMA");
-                    return v == nullptr || std::atoi(v) != 0;
+                    const char* v = ds4_env("DS4_FLOW_PIN_DMA");
+                    return v != nullptr && v[0] != '\0' && std::atoi(v) != 0;
                 }();
                 const Layer& l = L[(size_t) it.il];
                 const bool ex3 = flow_exl3_ok(l);
@@ -24860,11 +24866,16 @@ struct Model::Impl {
             if (cudaDeviceGetAttribute(&integ, cudaDevAttrIntegrated, d.id) != cudaSuccess) cudaGetLastError();
             if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, d.id) != cudaSuccess) cudaGetLastError();
             D.integrated = integ != 0;
-            D.blocks = std::max(1, std::min(32, sms));   // 32 blocks saturate PCIe 5.0 (53.3 GB/s) without filling all SMs
+            const int max_pcie_blocks = [&] {
+                if (const char* v = ds4_env("DS4_PCIE_BLOCKS"); v != nullptr && v[0] != '\0')
+                    return std::max(1, std::min(128, std::atoi(v)));
+                return (exl3_flat.active && o.ssd_cache_gb != 0.0) ? 32 : 128;
+            }();
+            D.blocks = std::max(1, std::min(max_pcie_blocks, sms));   // 32 blocks saturate PCIe 5.0 under EXL3 store without filling all SMs
             // WS2b: pre-allocate disjoint double-buffered PreStage VRAM slots BEFORE place_experts()
             // Only allocate when zero-copy pinning is plausible (static pinned RAM or store_pin or explicit DS4_PRESTAGE>0).
             const bool zc_cand = prestage_cfg > 0 || !file_experts ||
-                                 (o.ssd_cache_gb != 0.0 && (std::getenv("DS4_STORE_PIN") == nullptr || std::atoi(std::getenv("DS4_STORE_PIN")) != 0));
+                                 (o.ssd_cache_gb != 0.0 && store_env("DS4_STORE_PIN", 0.0) != 0);
             const int want_pk = prestage_cfg < 0 ? ((double) fr > 16e9 ? 2 : 1) : prestage_cfg;
             if (want_pk > 0 && ahead_mode > 0 && !graphs_env() && zc_cand && !D.integrated && (double) fr > 1.5e9) {
                 const int pk_n = std::min(want_pk, pcie::kMaxPreStage);
@@ -38572,10 +38583,11 @@ struct Model::Impl {
                 for (int a = 1; lead && a <= h_lim; ++a) {
                     const Layer* nx = ahead_layer(L0, a);
                     if (nx == nullptr) break;
-                    static const int far_m = [] {
+                    static const int far_m_env = [] {
                         const char* v = ds4_env("DS4_AHEAD_FAR_M");
-                        return (v != nullptr && v[0] != '\0') ? std::max(1, std::min(kPicks, std::atoi(v))) : 2;
+                        return (v != nullptr && v[0] != '\0') ? std::max(1, std::min(kPicks, std::atoi(v))) : 0;
                     }();
+                    const int far_m = far_m_env > 0 ? far_m_env : (use_ap ? 2 : kPicks);
                     const int m = a == 1 ? std::max(1, std::min(kAhead1, nx->k_exp + ahead_extra))
                                          : std::min({kPicks, nx->k_exp, far_m});
                     float* gl = d.glog_a + (size_t) (a - 1) * kWin * 1024;

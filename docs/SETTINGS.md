@@ -1061,6 +1061,7 @@ experts left in the files); all 101 GB of copies pinned in 3.3 s.
 | `DS4_STREAM_SLOTS` | 16 | a verify window's streamed experts at most, a layer (1-16) |
 | `DS4_STREAM_WARM_ONLY` | off (0) | `1`: skip decode PCIe streaming on any layer with cold SSD misses (same as `DS4_STREAM_MAX_COLD=0`) |
 | `DS4_STREAM_MAX_COLD` | off (`-1`) | cap decode PCIe streaming to layers with at most N cold SSD misses (`0`: warm-only; negative: unlimited) |
+| `DS4_PCIE_BLOCKS` | `32` (EXL3 store) / `128` | override CUDA block count for the PCIe fetch kernel (`1..128`); defaults to `32` under EXL3 flat/striped store (`--ssd-cache`) and `128` otherwise |
 | `DS4_LAND` | on with one NVIDIA GPU (Linux or Windows) where experts stream | `0`: a streamed expert does not stay in VRAM, and a GGUF gets no recent slots |
 | `DS4_STREAM_ONE_WARM` | on (1) | where the RAM copies hold at least half of the CPU lane's experts, the one-GPU path (`DS4_STREAM_WIN`, `DS4_LAND`, `DS4_STREAM_ZC`) stays on only if the PCIe lane's timing streams some experts that are all in RAM; else it ends after the timing and the next start places the experts without the recent slots (`lane-times.txt` in the pack keeps it; delete it to measure again). `0`: a split of experts read from the disk keeps the path too, as in v1.1.57 (#920) |
 | `DS4_RECENT` | 32 (a GGUF: with `DS4_LAND`) | the recent slots a layer (VRAM slots taken from the profile's coldest experts) |
@@ -1415,18 +1416,18 @@ The `DS4_STORE_*` settings go in a config's `"env"`, or as `MAYA_DS4_STORE_*` in
 | `DS4_STORE_PUT` | 1 | `0`: an expert leaving VRAM is not copied into the store (the lane reads it from the SSD when it needs it) |
 | `DS4_STORE_SPLIT` | 1 | `0`: a token waits for all its reads, then computes its experts at once |
 | `DS4_STORE_FLOW` | 1 | `0`: a prompt's chunks read every expert from the files, as without the store |
-| `DS4_FLOW_PIN_DMA` | 1 | `1` (EXL3 flat/striped store with `DS4_STORE_PIN=1`): DMA GPU-pinned RAM-store hits directly from their store slots during prompt streaming instead of copying through the staging buffer (`0` uses staging memcpy) |
+| `DS4_FLOW_PIN_DMA` | `0` | opt-in (`1` under EXL3 flat/striped store with `DS4_STORE_PIN=1`): DMA GPU-pinned RAM-store hits directly from their store slots during prompt streaming instead of copying through the staging buffer (`0` uses staging memcpy) |
 | `DS4_STORE_AHEAD` | 0 | `1`: the lookahead's guesses for the next layers are read into the store behind every demand read, a guess still queued once the token is past its layer dropped. Off: with the store the guesses are not read at all (never into the page cache) |
 | `DS4_STORE_MAX_GUESS_INFLIGHT` | 3 | cap on concurrent speculative guess read jobs when `DS4_STORE_AHEAD=1`; pauses guess dispatch while any demand read is in flight (`0` disables the cap) |
 | `DS4_STORE_AHEAD_MIN_ACC` | `0.60` when `DS4_STORE_AHEAD=1`, else `0` | minimum per-layer/rank online EWMA hit rate required to keep queuing cold-miss guesses after 16 samples (`0` disables the gate) |
 | `DS4_AHEAD_PRED` | off | path to a trained FP16 `MAYAAH01` cross-layer routing predictor file (also `--ahead-pred FILE`) |
 | `DS4_AHEAD_PRED_MIN_PAR` | `0` | minimum concurrent conversations to engage the loaded routing predictor (`0` disables loading, `1` always on, `N >= 2` active only when `>= N` conversations run concurrently; also `--ahead-pred-min-par N`) |
-| `DS4_PRESTAGE` | `auto` | `auto` / `0` / `K`: async host-flag-driven PCIe PreStage count per layer during attention (`auto` sizes from unloaded PCIe/GPU timing and disables on slow links) |
+| `DS4_PRESTAGE` | `0` | opt-in (`0` off / `auto` / `K`): async host-flag-driven PCIe PreStage count per layer during attention (`auto` sizes from unloaded PCIe/GPU timing and disables on slow links) |
 | `DS4_STORE_PIN` | 0 | `1` (opt-in, single discrete GPU with PCIe lane): GPU-pin and map store chunks for zero-copy PCIe streaming in place; unpinned store experts stay on the CPU lane, and runtime pin/unmap work is deferred to `begin_request()` after stream sync so `watch()` never deadlocks with GPU spin-wait kernels |
 | `DS4_STORE_PIN_GB` | store budget | cap in GB on how much of the store `DS4_STORE_PIN=1` pins |
 | `DS4_PIN_HEADROOM_GB` | 10 | Windows (`DS4_STORE_PIN=1`): live available physical RAM headroom kept unpinned alongside the 75% total-RAM WDDM pin guard |
 | `DS4_STORE_HUGEPAGES` | `0` | opt-in (`0` off / `1` or `auto`): back ExpertStore RAM chunks (including pinned chunks) with 2 MB large pages when available (`SeLockMemoryPrivilege` on Windows, `MAP_HUGETLB` / `MADV_HUGEPAGE` on Linux); falls back to 4 KB pages |
-| `DS4_SLOT_EXPERTS` | `1` | `1` / `0`: save `.experts` frequent non-VRAM expert sidecars beside KV slots and queue lazy background warmup on slot resume |
+| `DS4_SLOT_EXPERTS` | `0` | opt-in (`0` off / `1` on): save `.experts` frequent non-VRAM expert sidecars beside KV slots and queue lazy background warmup on slot resume |
 | `DS4_WARM_IDLE_MS` | `25` | minimum milliseconds since last demand read before background `.experts` warmup issues disk reads |
 | `DS4_CPU_CCD_SPLIT` | `0` | opt-in (`0` off / `1` on / `auto` when `--cpu-threads` is unset or exceeds the primary L3 domain): multi-L3-domain whole-expert CPU dispatch across detected L3 domains (no-op on single-L3 CPUs); respects `--cpu-threads` unless `DS4_CPU_AUX_THREADS` overrides |
 | `DS4_CPU_CCD_MODE` | `1` | `1`: use auxiliary L3 domains on non-streaming layers and post-SSD miss waves (best on DDR5 bandwidth-bound Zen 5); `2`: always dispatch across L3 domains (recommended on AVX2/compute-bound or multi-GPU setups with streaming layers); `0`: primary domain only |
